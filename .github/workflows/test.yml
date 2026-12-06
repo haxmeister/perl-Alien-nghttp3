@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - fix/private-libdir
   pull_request:
 
 concurrency:
@@ -187,3 +188,46 @@ jobs:
 
       - name: Test
         run: perl -MConfig -e 'system($Config{make}, "test") == 0 or exit 1'
+
+  fedora:
+    name: Fedora 43 (${{ matrix.install-type }})
+    runs-on: ubuntu-24.04
+    container: fedora:43
+    strategy:
+      fail-fast: false
+      matrix:
+        install-type: [share, system]
+
+    steps:
+      - name: Install Fedora build tools
+        run: |
+          dnf -y install git gcc make cmake pkgconf-pkg-config perl perl-devel perl-App-cpanminus perl-ExtUtils-MakeMaker perl-IPC-Cmd perl-ExtUtils-CBuilder tar gzip
+
+      - uses: actions/checkout@v7
+
+      - name: Build an independent system-style nghttp3
+        if: matrix.install-type == 'system'
+        run: |
+          prefix="$RUNNER_TEMP/nghttp3-system"
+          cmake -S vendor/nghttp3-1.18.0 -B "$RUNNER_TEMP/nghttp3-build" \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib64 \
+            -DCMAKE_INSTALL_INCLUDEDIR=include -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DENABLE_LIB_ONLY=ON \
+            -DENABLE_SHARED_LIB=OFF -DENABLE_STATIC_LIB=ON -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/nghttp3-build"
+          cmake --install "$RUNNER_TEMP/nghttp3-build"
+          echo "PKG_CONFIG_PATH=$prefix/lib64/pkgconfig" >> "$GITHUB_ENV"
+
+      - name: Install Perl build helpers and dependencies
+        run: |
+          cpanm --notest Alien::Build::MM Alien::cmake3 URI
+          cpanm --notest --installdeps .
+
+      - name: Build and test selected installation path
+        env:
+          ALIEN_INSTALL_TYPE: ${{ matrix.install-type }}
+          ALIEN_NGHTTP3_EXPECT_INSTALL_TYPE: ${{ matrix.install-type }}
+        run: |
+          perl Makefile.PL
+          make
+          make test
